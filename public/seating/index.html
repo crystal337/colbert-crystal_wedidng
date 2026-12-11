@@ -395,7 +395,7 @@ function docsOf(st) {
   st.guests.forEach((g, i) => { const a = st.seat[g.id]; const body = { name: g.name, group: g.group || '', note: g.note || '', order: g.order ?? i, t: a ? a.t : null, s: a ? a.s : null }; if (g.child) body.child = true; m.set('guests/' + g.id, body); });
   st.tables.forEach(t => m.set('tables/' + t.id, { name: t.name, note: t.note || '', shape: t.shape, seats: t.seats, x: t.x, y: t.y }));
   st.decor.forEach(d => m.set('decor/' + d.id, { kind: d.kind, label: d.label, x: d.x, y: d.y, w: d.w, h: d.h }));
-  m.set('meta/plan', { room: { w: st.room.w, h: st.room.h } });
+  m.set('meta/plan', st.faceStage ? { room: { w: st.room.w, h: st.room.h }, faceStage: true } : { room: { w: st.room.w, h: st.room.h } });
   return m;
 }
 const sameDocs = (a, b) => { const x = docsOf(a), y = docsOf(b); if (x.size !== y.size) return false; for (const [p, v] of x) if (stable(v) !== stable(y.get(p))) return false; return true; };
@@ -459,6 +459,7 @@ function buildFromRemote() {
   const s = { v: 1, sample: false, fromShared: true, seed: state.seed, snap: state.snap, room: { w: 1400, h: 900 }, guests: [], tables: [], decor: [], seat: {} };
   const plan = view('meta').get('plan');
   if (plan?.room) s.room = { w: clamp(num(plan.room.w, 1400), 400, 5000), h: clamp(num(plan.room.h, 900), 300, 5000) };
+  if (plan?.faceStage === true) s.faceStage = true;
   for (const [id, d] of view('guests')) {
     s.guests.push({ id, name: str(d.name) || '?', group: str(d.group), note: str(d.note), order: num(d.order, 0), ...(d.child === true ? { child: true } : {}) });
     if (d.t != null && d.s != null) s.seat[id] = { t: String(d.t), s: num(d.s, 0) };
@@ -584,12 +585,25 @@ function shortName(name) {
 }
 
 /* Table geometry. k scales everything; seats are listed clockwise from the top. */
+/* Where seat 1 sits on a round table. Normally straight up; with "face the stage"
+   on, seats 1 and 2 are the pair nearest the stage, numbering on clockwise. */
+function seatStart(t) {
+  const n = t.seats || 1, up = -Math.PI / 2;
+  if (!state.faceStage || t.x == null) return up;
+  const st = state.decor.find(d => d.kind === 'stage');
+  if (!st) return up;
+  const nx = clamp(t.x, st.x - st.w / 2, st.x + st.w / 2), ny = clamp(t.y, st.y - st.h / 2, st.y + st.h / 2);
+  if (nx === t.x && ny === t.y) return up;
+  return Math.atan2(ny - t.y, nx - t.x) - Math.PI / n;
+}
+
 function geom(t, k = 1) {
   const n = t.seats, sr = 17 * k, gap = 5 * k;
   if (t.shape === 'round') {
     const R = Math.max(40, 20 + n * 4.3) * k, ring = R + gap + sr, half = ring + sr + 3 * k;
     const seats = [];
-    for (let i = 0; i < n; i++) { const a = -Math.PI / 2 + i * 2 * Math.PI / n; seats.push({ x: Math.cos(a) * ring, y: Math.sin(a) * ring }); }
+    const a0 = seatStart(t);
+    for (let i = 0; i < n; i++) { const a = a0 + i * 2 * Math.PI / n; seats.push({ x: Math.cos(a) * ring, y: Math.sin(a) * ring }); }
     return { w: half * 2, h: half * 2, top: { w: R * 2, h: R * 2, round: true }, seats, sr };
   }
   const pitch = 40 * k, seats = [];
@@ -869,6 +883,7 @@ function layoutSideHTML() {
       <h2>場地</h2>
       <div class="grid2" style="margin-top:10px"><label class="f">寬<input type="number" id="roomW" min="400" max="5000" step="50" value="${state.room.w}"></label><label class="f">高<input type="number" id="roomH" min="300" max="5000" step="50" value="${state.room.h}"></label></div>
       <label class="check" style="margin-top:10px"><input type="checkbox" id="snap" ${state.snap !== false ? 'checked' : ''}> 拖曳時對齊格線</label>
+      <label class="check" style="margin-top:6px"><input type="checkbox" id="faceStage" ${state.faceStage ? 'checked' : ''}> 圓桌的 1、2 號座位朝向舞台</label>
       <button class="btn primary wide" style="margin-top:14px" data-act="step" data-step="assign">桌位確認，開始安排入座 →</button>
     </div>`;
 }
@@ -972,7 +987,7 @@ function renderModal() {
         </aside>
       </div>
       <div class="modal-foot">
-        <p class="hint">拖曳名字到另一個座位會互換位子；拖到右邊名單就移出這桌。座位從正上方 1 號開始順時針編號。</p>
+        <p class="hint">拖曳名字到另一個座位會互換位子；拖到右邊名單就移出這桌。${state.faceStage ? '1、2 號是最靠近舞台的兩個位子，' : '座位從正上方 1 號開始，'}順時針編號。</p>
         <button class="btn small quiet" data-act="clearTable" data-id="${t.id}" data-confirm="清空這桌？再按一次">清空這桌</button>
         <button class="btn primary" data-act="closeModal">完成</button>
       </div>
@@ -1136,7 +1151,8 @@ function imgGeom(t, K) {
   const n = t.seats, outer = g.w / 2 - 3 * K;
   const sr = Math.min(outer / (n * 1.08 / Math.PI + 1), outer * 0.3), ring = outer - sr, R = Math.max(ring - sr - 6 * K, ring * 0.45);
   const seats = [];
-  for (let i = 0; i < n; i++) { const a = -Math.PI / 2 + i * 2 * Math.PI / n; seats.push({ x: Math.cos(a) * ring, y: Math.sin(a) * ring }); }
+  const a0 = seatStart(t);
+  for (let i = 0; i < n; i++) { const a = a0 + i * 2 * Math.PI / n; seats.push({ x: Math.cos(a) * ring, y: Math.sin(a) * ring }); }
   return { w: g.w, h: g.h, top: { w: R * 2, h: R * 2, round: true }, seats, sr };
 }
 
@@ -1538,6 +1554,7 @@ document.addEventListener('change', e => {
     const v = clamp(+t.value || 0, t.id === 'roomW' ? 400 : 300, 5000);
     commit(() => { state.room[t.id === 'roomW' ? 'w' : 'h'] = v; });
   } else if (t.id === 'snap') { state.snap = t.checked; save(); }
+  else if (t.id === 'faceStage') { const on = t.checked; commit(() => { if (on) state.faceStage = true; else delete state.faceStage; }); toast(on ? '圓桌 1、2 號座位改成朝向舞台' : '座位 1 號改回正上方'); }
   else if (t.dataset.prop) { delete t.dataset.pushed; $('#side').innerHTML = layoutSideHTML(); }
   else if (t.id === 'fileGuests' || t.id === 'fileBackup') {
     const f = t.files?.[0]; if (!f) return;
